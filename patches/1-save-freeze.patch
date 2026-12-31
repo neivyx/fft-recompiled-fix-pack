@@ -1,0 +1,72 @@
+--- a/psxrecomp/runtime/src/bios_hle.c
++++ b/psxrecomp/runtime/src/bios_hle.c
+@@ -32,6 +32,7 @@
+  * limitation of the opt-in tier. LLE remains the timing oracle.
+  */
+ 
++#include <string.h>
+ #include "bios_hle.h"
+ 
+ #include "cpu_state.h"
+@@ -324,8 +325,50 @@
+         phys == psx_bios_image.shell_entry_phys)
+         return hle_boot_shell_skip(cpu);
+     return 0;
++}
++
++/* ── OpenBIOS gap: B0:55 _get_error(fd) ──────────────────────────────────────
++ *
++ * OpenBIOS leaves this B0 slot unimplemented; its default handler prints a
++ * register dump and spins forever. Final Fantasy Tactics calls it after
++ * reading a save-file header from the memory card, so any card holding an FFT
++ * save hung on "Checking Memory card". The kernel already tracks the value:
++ * every open file has an errno field in the file table at [0x140]/[0x144].
++ * Only this call is serviced, and only on the OpenBIOS image; retail BIOS
++ * images implement it themselves. */
++#define KADDR_FCB_BASE  0x80000140u
++#define KADDR_FCB_SIZE  0x80000144u
++#define FCB_STRIDE      0x2Cu
++#define FCB_FLAGS       0x00u
++#define FCB_ERRNO       0x18u
++#define PSX_EBADF       9u
++
++static int s_openbios_gap_on = 0;
++
++static int openbios_get_error(CPUState* cpu)
++{
++    uint32_t base = cpu->read_word(KADDR_FCB_BASE);
++    uint32_t n    = cpu->read_word(KADDR_FCB_SIZE) / FCB_STRIDE;
++    if (base == 0 || n == 0 || n > 0x100u) return 0;
++    uint32_t fd   = cpu->gpr[4];
++    uint32_t file = base + fd * FCB_STRIDE;
++    if (fd < n && cpu->read_word(file + FCB_FLAGS) != 0)
++        cpu->gpr[2] = cpu->read_word(file + FCB_ERRNO);
++    else
++        cpu->gpr[2] = PSX_EBADF;
++    psx_advance_cycles(40u);
++    return 1;
+ }
+ 
++static int openbios_gap_dispatch(struct CPUState* cpu, uint32_t phys)
++{
++    if (phys == 0xB0u && cpu->gpr[9] == 0x55u && openbios_get_error(cpu)) {
++        hle_record(0xB0u, 0x55u, cpu, cpu->gpr[2], PSX_HLE_ROUTE_HLE);
++        return 1;
++    }
++    return (s_call_hle_on || s_boot_skip_on) ? bios_hle_dispatch(cpu, phys) : 0;
++}
++
+ /* ── selection ───────────────────────────────────────────────────────────── */
+ 
+ void psx_bios_hle_configure(int call_hle, int boot_skip)
+@@ -345,7 +388,10 @@
+      * shell-skip latch must arm again or peers run the interactive shell and
+      * appear hung after netplay lockstep. */
+     s_shell_skipped = 0;
++    s_openbios_gap_on = psx_bios_image.image_id != NULL &&
++                        strcmp(psx_bios_image.image_id, "OPENBIOS") == 0;
+     g_psx_bios_hle_hook =
++        s_openbios_gap_on ? &openbios_gap_dispatch :
+         (s_call_hle_on || s_boot_skip_on) ? &bios_hle_dispatch : NULL;
+ }
+ 

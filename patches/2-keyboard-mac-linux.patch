@@ -1,0 +1,26 @@
+--- a/psxrecomp/runtime/src/psx_keybinds.c
++++ b/psxrecomp/runtime/src/psx_keybinds.c
+@@ -13,6 +13,9 @@
+ #include <string.h>
+ #include <ctype.h>
+ #include <stddef.h>
++#ifndef _WIN32
++#include <sys/stat.h>
++#endif
+ 
+ /* Mouse-button pseudo-scancodes. Values sit above SDL's keyboard scancode
+  * space (SDL_NUM_SCANCODES == 512), so they flow through the existing
+@@ -197,6 +200,13 @@
+     int ends_sep = (exe_path[len-1] == '/' || exe_path[len-1] == '\\');
+     const char *last = slash ? slash + 1 : exe_path;
+     int has_ext = strchr(last, '.') != NULL;
++#ifndef _WIN32
++    /* Mac and Linux executables have no extension, so the dot test alone takes
++     * argv[0] for a directory and keybinds.ini is never found. Ask the file
++     * system instead; a path that does not resolve keeps the old rule. */
++    struct stat st;
++    if (stat(exe_path, &st) == 0) has_ext = !S_ISDIR(st.st_mode);
++#endif
+ 
+     char dir[1024];
+     if (ends_sep) {
